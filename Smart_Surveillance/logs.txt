@@ -1,0 +1,1910 @@
+final version of code without face recognition advancements (ayu) 1.0
+
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+from ultralytics import YOLO
+from twilio.rest import Client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+# IMPORTANT: Use your newly regenerated Twilio credentials!
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+YOUR_WHATSAPP_NUMBER = 'whatsapp:+918349954660'
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+
+# Initialize YOLO Model
+model = YOLO('yolo11s.pt')
+
+# Initialize the Pygame Audio Engine
+pygame.mixer.init()
+
+# Initialize Camera 
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+# ==========================================
+# INITIALIZATION & STATE VARIABLES
+# ==========================================
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+# --- COOLDOWN VARIABLES ---
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 # Cooldown set to 120 seconds (2 minutes)
+
+# ==========================================
+# ALARM & NOTIFICATION THREAD
+# ==========================================
+def trigger_alarm():
+    """Handles the alarm sound and WhatsApp message in the background."""
+    global alarm, last_message_time, alarm_counter
+    print("\n[!] ALARM TRIGGERED! HUMAN DETECTED!")
+    
+    # 1. Send Live WhatsApp Alert (WITH COOLDOWN)
+    current_time_sec = time.time()
+    
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        try:
+            current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+            message = twilio_client.messages.create(
+                from_=TWILIO_WHATSAPP_SENDER,
+                body=f"⚠️ *SECURITY ALERT* ⚠️\nHuman Intruder detected by your surveillance system at {current_time_str}.",
+                to=YOUR_WHATSAPP_NUMBER
+            )
+            print(f"[✓] WhatsApp Alert Sent! (Message ID: {message.sid})")
+            
+            # Update the timestamp ONLY if the message sends successfully
+            last_message_time = current_time_sec 
+        except Exception as e:
+            print(f"[X] Failed to send WhatsApp message: {e}")
+    else:
+        # Calculate how much time is left for logging purposes
+        time_left = int(MESSAGE_COOLDOWN - (current_time_sec - last_message_time))
+        print(f"[*] WhatsApp alert blocked by cooldown. {time_left}s remaining.")
+
+    # 2. Play Alarm Audio using Pygame
+    try:
+        # Dynamically find the exact path to the mp3/wav file
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        
+        # Load and play the audio (loops=2 means it will play 3 times total)
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        # Keep this thread alive while the music is playing
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception as e:
+        print(f"[X] Audio playback error. Is there an audio file at: {audio_path}?\nError details: {e}")
+            
+    # Reset alarm and counter so it doesn't instantly re-trigger
+    alarm_counter = 0 
+    alarm = False
+
+# ==========================================
+# MAIN SURVEILLANCE LOOP
+# ==========================================
+print("System Initialized. Press 't' to turn ON the alarm. Press 'q' to quit.")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # ------------------------------------------
+    # PROCESS 1: YOLO Object Detection (Human Check)
+    # ------------------------------------------
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  # Class ID 0 is 'person'
+                person_detected = True
+                break # Stop checking if we found at least one person
+
+    yolo_frame = result[0].plot()
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    # ------------------------------------------
+    # PROCESS 2: Motion Detection + Verification
+    # ------------------------------------------
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        # Require BOTH motion AND a verified person from YOLO
+        if threshold.sum() > 200 and person_detected:
+            alarm_counter += 1
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    # ------------------------------------------
+    # TRIGGER LOGIC
+    # ------------------------------------------
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            threading.Thread(target=trigger_alarm, daemon=True).start()
+
+    # ------------------------------------------
+    # KEYBOARD CONTROLS
+    # ------------------------------------------
+    key_pressed = cv2.waitKey(1) & 0xFF
+    
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+        print(f"\nMotion Alarm Mode: {'[ON]' if alarm_mode else '[OFF]'}")
+        
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        print("\nShutting down surveillance system...")
+        alarm_mode = False
+        break
+    
+# Cleanup
+cap.release()
+cv2.destroyAllWindows()
+
+
+
+basic face recognition code
+
+
+import face_recognition
+import cv2
+
+def main():
+    print("Loading images...")
+    
+    # 1. Load the image of the known person
+    # Make sure 'known_person.jpg' exists in your folder
+    known_image = face_recognition.load_image_file("known_person.jpg")
+    
+    # Get the facial encoding for the known person
+    # [0] grabs the first face found in the image
+    try:
+        known_encoding = face_recognition.face_encodings(known_image)[0]
+    except IndexError:
+        print("Error: No face found in known_person.jpg")
+        return
+
+    # 2. Load the image you want to test
+    unknown_image = face_recognition.load_image_file("unknown_person.jpg")
+    
+    # Get the facial encoding for the unknown person
+    try:
+        unknown_encoding = face_recognition.face_encodings(unknown_image)[0]
+    except IndexError:
+        print("Error: No face found in unknown_person.jpg")
+        return
+
+    # 3. Compare the faces
+    print("Comparing faces...")
+    # This returns a list of True/False values 
+    results = face_recognition.compare_faces([known_encoding], unknown_encoding)
+
+    # 4. Output the results
+    if results[0] == True:
+        print("Success! The faces match.")
+    else:
+        print("No match. These are different people.")
+
+if __name__ == "__main__":
+    main()
+
+
+
+advance face recognition 
+
+
+import face_recognition
+import cv2
+import time
+
+def check_for_motion(frame):
+    # ==========================================
+    # REPLACE WITH YOUR ACTUAL MOTION DETECTION
+    # ==========================================
+    # Return True if motion is detected, False otherwise
+    return True 
+
+def check_for_human(frame):
+    # ==========================================
+    # REPLACE WITH YOUR ACTUAL OBJECT DETECTION
+    # ==========================================
+    # Return True if a human is detected, False otherwise
+    return True
+
+def send_whatsapp_alert(message, image_path=None):
+    # ==========================================
+    # REPLACE WITH YOUR TWILIO API CODE
+    # ==========================================
+    print(f"[TWILIO PLACEHOLDER] Sending message: {message}")
+    # If you eventually set up cloud storage, you can use the image_path here
+
+def main():
+    print("Initializing Security System...")
+
+    # 1. Setup Trusted Faces (Do this ONCE before the loop)
+    print("Loading trusted face encodings...")
+    try:
+        # Make sure "trusted_person.jpg" is in the same folder as this script
+        trusted_image = face_recognition.load_image_file("trusted_person.jpg")
+        trusted_encoding = face_recognition.face_encodings(trusted_image)[0]
+        trusted_encodings_list = [trusted_encoding]
+        print("Trusted faces loaded successfully.")
+    except Exception as e:
+        print(f"Error loading trusted face: {e}")
+        print("Please ensure 'trusted_person.jpg' exists and contains a visible face.")
+        return
+
+    # --- Cooldown Settings ---
+    last_alert_time = 0      # Initialize at 0 so the first detection triggers immediately
+    cooldown_seconds = 300   # 300 seconds = 5 minutes between alerts
+    # -------------------------
+
+    # 2. Start Video Stream
+    print("Starting camera feed...")
+    video_capture = cv2.VideoCapture(0)
+
+    while True:
+        # Grab a single frame of video
+        ret, frame = video_capture.read()
+        if not ret:
+            print("Failed to grab frame. Exiting...")
+            break
+
+        # ========================================================
+        # STEP 1 & 2: FAST CHECKS (Motion & Human Detection)
+        # ========================================================
+        motion_detected = check_for_motion(frame)
+        human_detected = False
+        
+        if motion_detected:
+            human_detected = check_for_human(frame)
+
+        # ========================================================
+        # STEP 3: HEAVY CHECK (Facial Recognition)
+        # ========================================================
+        if human_detected:
+            is_trusted = False 
+
+            # Find all faces and encodings in the current frame
+            face_locations = face_recognition.face_locations(frame)
+            face_encodings = face_recognition.face_encodings(frame, face_locations)
+
+            for face_encoding in face_encodings:
+                # Compare each face found with our list of trusted faces
+                matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                
+                if True in matches:
+                    is_trusted = True
+                    # Optional: Print to console for debugging
+                    # print("Trusted person recognized. Holding alert.")
+                    break # We found a trusted person, stop checking other faces
+
+            # ========================================================
+            # STEP 4: ALERT & SNAPSHOT (With Cooldown)
+            # ========================================================
+            # If the person is NOT trusted AND we actually detected a face
+            if not is_trusted and len(face_locations) > 0:
+                
+                current_time = time.time()
+                time_since_last_alert = current_time - last_alert_time
+                
+                # Check if enough time has passed since the last alert
+                if time_since_last_alert > cooldown_seconds:
+                    print("\n🚨 ALERT! Unknown person detected!")
+                    
+                    # --- Save a Snapshot ---
+                    timestamp = int(time.time())
+                    snapshot_filename = f"intruder_{timestamp}.jpg"
+                    cv2.imwrite(snapshot_filename, frame)
+                    print(f"📸 Snapshot saved: {snapshot_filename}")
+                    
+                    # --- Trigger WhatsApp Alert ---
+                    send_whatsapp_alert("Security Alert: Unrecognized human detected!", snapshot_filename)
+                    
+                    # Reset the cooldown timer
+                    last_alert_time = current_time
+                else:
+                    # System is in cooldown, do nothing (or print for debugging)
+                    pass
+
+        # ========================================================
+        # DISPLAY FEED & EXIT LOGIC
+        # ========================================================
+        # Draw a subtle indicator if the system is in cooldown
+        if (time.time() - last_alert_time) < cooldown_seconds:
+            cv2.putText(frame, "Alerts Paused (Cooldown)", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
+
+        cv2.imshow('Security Feed', frame)
+
+        # Hit 'q' on the keyboard to quit!
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            print("Shutting down security system...")
+            break
+
+    # Release handle to the webcam and close windows
+    video_capture.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    main()
+
+
+
+patch (1.1) (only shows trusted person or not)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition # <-- NEW IMPORT
+from ultralytics import YOLO
+from twilio.rest import Client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+# IMPORTANT: Use your newly regenerated Twilio credentials!
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+YOUR_WHATSAPP_NUMBER = 'whatsapp:+918349954660'
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+
+# Initialize YOLO Model
+model = YOLO('yolo11s.pt')
+
+# Initialize the Pygame Audio Engine
+pygame.mixer.init()
+
+# Initialize Camera 
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+# ==========================================
+# FACE RECOGNITION SETUP
+# ==========================================
+print("Loading trusted face encodings...")
+try:
+    # Make sure "trusted_person.jpg" is in the exact same folder as this script
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    image_path = os.path.join(current_dir, "trusted_person.jpg")
+    
+    trusted_image = face_recognition.load_image_file(image_path)
+    trusted_encoding = face_recognition.face_encodings(trusted_image)[0]
+    trusted_encodings_list = [trusted_encoding]
+    print("[✓] Trusted faces loaded successfully.")
+except Exception as e:
+    print(f"[X] Error loading trusted face: {e}")
+    print("Please ensure 'trusted_person.jpg' exists and contains a visible face.")
+    # We continue running anyway; everyone will just be marked as 'Unknown'
+
+# ==========================================
+# INITIALIZATION & STATE VARIABLES
+# ==========================================
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+# --- COOLDOWN VARIABLES ---
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 # Cooldown set to 120 seconds (2 minutes)
+
+# ==========================================
+# ALARM & NOTIFICATION THREAD
+# ==========================================
+def trigger_alarm():
+    """Handles the alarm sound and WhatsApp message in the background."""
+    global alarm, last_message_time, alarm_counter
+    print("\n[!] ALARM TRIGGERED! UNKNOWN HUMAN DETECTED!")
+    
+    # 1. Send Live WhatsApp Alert (WITH COOLDOWN)
+    current_time_sec = time.time()
+    
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        try:
+            current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+            message = twilio_client.messages.create(
+                from_=TWILIO_WHATSAPP_SENDER,
+                body=f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.",
+                to=YOUR_WHATSAPP_NUMBER
+            )
+            print(f"[✓] WhatsApp Alert Sent! (Message ID: {message.sid})")
+            
+            # Update the timestamp ONLY if the message sends successfully
+            last_message_time = current_time_sec 
+        except Exception as e:
+            print(f"[X] Failed to send WhatsApp message: {e}")
+    else:
+        # Calculate how much time is left for logging purposes
+        time_left = int(MESSAGE_COOLDOWN - (current_time_sec - last_message_time))
+        print(f"[*] WhatsApp alert blocked by cooldown. {time_left}s remaining.")
+
+    # 2. Play Alarm Audio using Pygame
+    try:
+        # Dynamically find the exact path to the mp3/wav file
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        
+        # Load and play the audio (loops=2 means it will play 3 times total)
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        # Keep this thread alive while the music is playing
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception as e:
+        print(f"[X] Audio playback error. Is there an audio file at: {audio_path}?\nError details: {e}")
+            
+    # Reset alarm and counter so it doesn't instantly re-trigger
+    alarm_counter = 0 
+    alarm = False
+
+# ==========================================
+# MAIN SURVEILLANCE LOOP
+# ==========================================
+print("\nSystem Initialized. Press 't' to turn ON the alarm. Press 'q' to quit.")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # ------------------------------------------
+    # PROCESS 1: YOLO Object Detection (Human Check)
+    # ------------------------------------------
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  # Class ID 0 is 'person'
+                person_detected = True
+                break # Stop checking if we found at least one person
+
+    yolo_frame = result[0].plot()
+
+    # ------------------------------------------
+    # PROCESS 2: Motion Detection + Verification
+    # ------------------------------------------
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        # Require BOTH motion AND a verified person from YOLO
+        if threshold.sum() > 200 and person_detected:
+            
+            # ------------------------------------------
+            # PROCESS 3: Face Recognition (The Final Filter)
+            # ------------------------------------------
+            # Scale down the frame to 1/4 size for much faster processing
+            small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+            # Convert BGR (OpenCV) to RGB (Face Recognition library)
+            rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+            
+            face_locations = face_recognition.face_locations(rgb_small_frame)
+            face_encodings = face_recognition.face_encodings(rgb_small_frame, face_locations)
+            
+            is_trusted = False
+            for face_encoding in face_encodings:
+                matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                if True in matches:
+                    is_trusted = True
+                    break
+            
+            if is_trusted:
+                # We know this person! 
+                alarm_counter = 0 # Force counter to 0 so alarm never triggers
+                cv2.putText(yolo_frame, "TRUSTED PERSON - ALARM PAUSED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                # Unknown person, or no face visible (e.g. back of head)
+                alarm_counter += 1
+                cv2.putText(yolo_frame, "UNKNOWN PERSON DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    # Show the YOLO frame with our new Face Recognition text
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    # ------------------------------------------
+    # TRIGGER LOGIC
+    # ------------------------------------------
+    # If the counter hits 20 (about 1-2 seconds of an unknown person in frame)
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            threading.Thread(target=trigger_alarm, daemon=True).start()
+
+    # ------------------------------------------
+    # KEYBOARD CONTROLS
+    # ------------------------------------------
+    key_pressed = cv2.waitKey(1) & 0xFF
+    
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+        print(f"\nMotion Alarm Mode: {'[ON]' if alarm_mode else '[OFF]'}")
+        
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        print("\nShutting down surveillance system...")
+        alarm_mode = False
+        break
+    
+# Cleanup
+cap.release()
+cv2.destroyAllWindows()
+
+patch (1.2)
+ (now it will add multiple trusted persons with their names.
+  -__- known issue as face recognition also starts the video drops frames)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition 
+from ultralytics import YOLO
+from twilio.rest import Client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+YOUR_WHATSAPP_NUMBER = 'whatsapp:+918349954660'
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+
+# Initialize YOLO Model
+model = YOLO('yolo11s.pt')
+
+# Initialize the Pygame Audio Engine
+pygame.mixer.init()
+
+# Initialize Camera 
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+# ==========================================
+# MULTI-FACE RECOGNITION SETUP
+# ==========================================
+print("Loading trusted faces from folder...")
+trusted_encodings_list = []
+trusted_names_list = []
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+trusted_faces_dir = os.path.join(current_dir, "trusted_faces")
+
+if not os.path.exists(trusted_faces_dir):
+    os.makedirs(trusted_faces_dir)
+    print(f"[!] Created folder: '{trusted_faces_dir}'. Please put your images inside it!")
+
+for filename in os.listdir(trusted_faces_dir):
+    if filename.endswith((".jpg", ".jpeg", ".png")):
+        path = os.path.join(trusted_faces_dir, filename)
+        name = os.path.splitext(filename)[0].replace("_", " ") 
+        
+        try:
+            img = face_recognition.load_image_file(path)
+            encodings = face_recognition.face_encodings(img)
+            
+            if len(encodings) > 0:
+                trusted_encodings_list.append(encodings[0])
+                trusted_names_list.append(name)
+                print(f"[✓] Loaded trusted face: {name}")
+            else:
+                print(f"[X] Warning: No face detected in {filename}")
+        except Exception as e:
+            print(f"[X] Error loading {filename}: {e}")
+
+print(f"Total trusted people loaded: {len(trusted_names_list)}")
+
+# ==========================================
+# INITIALIZATION & STATE VARIABLES
+# ==========================================
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+# --- COOLDOWN VARIABLES ---
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 
+
+# ==========================================
+# ALARM & NOTIFICATION THREAD
+# ==========================================
+def trigger_alarm():
+    global alarm, last_message_time, alarm_counter
+    print("\n[!] ALARM TRIGGERED! UNKNOWN HUMAN DETECTED!")
+    
+    current_time_sec = time.time()
+    
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        try:
+            current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+            message = twilio_client.messages.create(
+                from_=TWILIO_WHATSAPP_SENDER,
+                body=f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.",
+                to=YOUR_WHATSAPP_NUMBER
+            )
+            print(f"[✓] WhatsApp Alert Sent! (Message ID: {message.sid})")
+            last_message_time = current_time_sec 
+        except Exception as e:
+            print(f"[X] Failed to send WhatsApp message: {e}")
+    else:
+        time_left = int(MESSAGE_COOLDOWN - (current_time_sec - last_message_time))
+        print(f"[*] WhatsApp alert blocked by cooldown. {time_left}s remaining.")
+
+    try:
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception as e:
+        print(f"[X] Audio playback error: {e}")
+            
+    alarm_counter = 0 
+    alarm = False
+
+# ==========================================
+# MAIN SURVEILLANCE LOOP
+# ==========================================
+print("\nSystem Initialized. Press 't' to turn ON the alarm. Press 'q' to quit.")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # ------------------------------------------
+    # PROCESS 1: YOLO Object Detection 
+    # ------------------------------------------
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  
+                person_detected = True
+                break 
+
+    yolo_frame = result[0].plot()
+
+    # ------------------------------------------
+    # PROCESS 2: Motion Detection 
+    # ------------------------------------------
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        if threshold.sum() > 200 and person_detected:
+            
+            # ------------------------------------------
+            # PROCESS 3: Face Recognition & Bounding Boxes
+            # ------------------------------------------
+            small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+            rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+            
+            # Now we get BOTH locations and encodings
+            face_locations = face_recognition.face_locations(rgb_small_frame)
+            face_encodings = face_recognition.face_encodings(rgb_small_frame, face_locations)
+            
+            frame_has_trusted = False
+            
+            # Loop through every face found in the frame simultaneously
+            for (top, right, bottom, left), face_encoding in zip(face_locations, face_encodings):
+                
+                matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                detected_name = "Unknown"
+                face_is_trusted = False
+                
+                if True in matches:
+                    first_match_index = matches.index(True)
+                    detected_name = trusted_names_list[first_match_index]
+                    face_is_trusted = True
+                    frame_has_trusted = True # At least one trusted person is in view
+                
+                # --- DRAWING THE BOXES ---
+                # Multiply coordinates by 4 to scale them back up to normal size
+                top *= 4
+                right *= 4
+                bottom *= 4
+                left *= 4
+                
+                # Set color: Green if trusted, Red if unknown
+                box_color = (0, 255, 0) if face_is_trusted else (0, 0, 255)
+                
+                # Draw the hollow rectangle around the face
+                cv2.rectangle(yolo_frame, (left, top), (right, bottom), box_color, 2)
+                
+                # Draw the solid rectangle at the bottom for the name label
+                cv2.rectangle(yolo_frame, (left, bottom - 30), (right, bottom), box_color, cv2.FILLED)
+                
+                # Draw the text name
+                cv2.putText(yolo_frame, detected_name, (left + 6, bottom - 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1)
+            
+            # --- OVERALL ALARM LOGIC ---
+            # If ANY face in the frame is trusted, hold the alarm.
+            if frame_has_trusted:
+                alarm_counter = 0 
+                cv2.putText(yolo_frame, "SYSTEM PAUSED - TRUSTED PRESENCE", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                alarm_counter += 1
+                cv2.putText(yolo_frame, "UNKNOWN PERSON DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    # Show the combined YOLO + Facial Recognition frame
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    # ------------------------------------------
+    # TRIGGER LOGIC
+    # ------------------------------------------
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            threading.Thread(target=trigger_alarm, daemon=True).start()
+
+    # ------------------------------------------
+    # KEYBOARD CONTROLS
+    # ------------------------------------------
+    key_pressed = cv2.waitKey(1) & 0xFF
+    
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+        print(f"\nMotion Alarm Mode: {'[ON]' if alarm_mode else '[OFF]'}")
+        
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        print("\nShutting down surveillance system...")
+        alarm_mode = False
+        break
+    
+# Cleanup
+cap.release()
+cv2.destroyAllWindows()
+
+
+patch (1.3)(works completely fine 
+            error sends to only one person)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition 
+from ultralytics import YOLO
+from twilio.rest import Client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+YOUR_WHATSAPP_NUMBER = 'whatsapp:+918349954660'
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+
+# Initialize YOLO Model
+model = YOLO('yolo11s.pt')
+
+# Initialize the Pygame Audio Engine
+pygame.mixer.init()
+
+# Initialize Camera 
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+# ==========================================
+# MULTI-FACE RECOGNITION SETUP
+# ==========================================
+print("Loading trusted faces from folder...")
+trusted_encodings_list = []
+trusted_names_list = []
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+trusted_faces_dir = os.path.join(current_dir, "trusted_faces")
+
+if not os.path.exists(trusted_faces_dir):
+    os.makedirs(trusted_faces_dir)
+    print(f"[!] Created folder: '{trusted_faces_dir}'. Please put your images inside it!")
+
+for filename in os.listdir(trusted_faces_dir):
+    if filename.endswith((".jpg", ".jpeg", ".png")):
+        path = os.path.join(trusted_faces_dir, filename)
+        name = os.path.splitext(filename)[0].replace("_", " ") 
+        
+        try:
+            img = face_recognition.load_image_file(path)
+            encodings = face_recognition.face_encodings(img)
+            
+            if len(encodings) > 0:
+                trusted_encodings_list.append(encodings[0])
+                trusted_names_list.append(name)
+                print(f"[✓] Loaded trusted face: {name}")
+            else:
+                print(f"[X] Warning: No face detected in {filename}")
+        except Exception as e:
+            print(f"[X] Error loading {filename}: {e}")
+
+print(f"Total trusted people loaded: {len(trusted_names_list)}")
+
+# ==========================================
+# INITIALIZATION & STATE VARIABLES
+# ==========================================
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+# --- COOLDOWN VARIABLES ---
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 
+
+# --- NEW: FRAME SKIPPING VARIABLES ---
+process_this_frame = True
+current_face_locations = []
+current_face_names = []
+current_frame_has_trusted = False
+
+# ==========================================
+# ALARM & NOTIFICATION THREAD
+# ==========================================
+def trigger_alarm():
+    global alarm, last_message_time, alarm_counter
+    print("\n[!] ALARM TRIGGERED! UNKNOWN HUMAN DETECTED!")
+    
+    current_time_sec = time.time()
+    
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        try:
+            current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+            message = twilio_client.messages.create(
+                from_=TWILIO_WHATSAPP_SENDER,
+                body=f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.",
+                to=YOUR_WHATSAPP_NUMBER
+            )
+            print(f"[✓] WhatsApp Alert Sent! (Message ID: {message.sid})")
+            last_message_time = current_time_sec 
+        except Exception as e:
+            print(f"[X] Failed to send WhatsApp message: {e}")
+    else:
+        time_left = int(MESSAGE_COOLDOWN - (current_time_sec - last_message_time))
+        print(f"[*] WhatsApp alert blocked by cooldown. {time_left}s remaining.")
+
+    try:
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception as e:
+        print(f"[X] Audio playback error: {e}")
+            
+    alarm_counter = 0 
+    alarm = False
+
+# ==========================================
+# MAIN SURVEILLANCE LOOP
+# ==========================================
+print("\nSystem Initialized. Press 't' to turn ON the alarm. Press 'q' to quit.")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # ------------------------------------------
+    # PROCESS 1: YOLO Object Detection 
+    # ------------------------------------------
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  
+                person_detected = True
+                break 
+
+    yolo_frame = result[0].plot()
+
+    # ------------------------------------------
+    # PROCESS 2: Motion Detection 
+    # ------------------------------------------
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        if threshold.sum() > 200 and person_detected:
+            
+            # ------------------------------------------
+            # PROCESS 3: Face Recognition (Optimized)
+            # ------------------------------------------
+            # Only run the heavy face recognition every OTHER frame
+            if process_this_frame:
+                small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+                rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+                
+                # Get locations and encodings
+                current_face_locations = face_recognition.face_locations(rgb_small_frame)
+                face_encodings = face_recognition.face_encodings(rgb_small_frame, current_face_locations)
+                
+                current_face_names = []
+                current_frame_has_trusted = False
+                
+                # Check who is in the frame
+                for face_encoding in face_encodings:
+                    matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                    detected_name = "Unknown"
+                    
+                    if True in matches:
+                        first_match_index = matches.index(True)
+                        detected_name = trusted_names_list[first_match_index]
+                        current_frame_has_trusted = True 
+                    
+                    current_face_names.append(detected_name)
+
+            # Toggle the flag so we skip doing the heavy math on the next frame
+            process_this_frame = not process_this_frame
+            
+            # --- DRAWING THE BOXES ---
+            # This happens EVERY frame using the saved data, keeping the video smooth!
+            for (top, right, bottom, left), detected_name in zip(current_face_locations, current_face_names):
+                top *= 4
+                right *= 4
+                bottom *= 4
+                left *= 4
+                
+                face_is_trusted = (detected_name != "Unknown")
+                box_color = (0, 255, 0) if face_is_trusted else (0, 0, 255)
+                
+                cv2.rectangle(yolo_frame, (left, top), (right, bottom), box_color, 2)
+                cv2.rectangle(yolo_frame, (left, bottom - 30), (right, bottom), box_color, cv2.FILLED)
+                cv2.putText(yolo_frame, detected_name, (left + 6, bottom - 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1)
+            
+            # --- OVERALL ALARM LOGIC ---
+            if current_frame_has_trusted:
+                alarm_counter = 0 
+                cv2.putText(yolo_frame, "SYSTEM PAUSED - TRUSTED PRESENCE", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                alarm_counter += 1
+                cv2.putText(yolo_frame, "UNKNOWN PERSON DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    # ------------------------------------------
+    # TRIGGER LOGIC
+    # ------------------------------------------
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            threading.Thread(target=trigger_alarm, daemon=True).start()
+
+    # ------------------------------------------
+    # KEYBOARD CONTROLS
+    # ------------------------------------------
+    key_pressed = cv2.waitKey(1) & 0xFF
+    
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+        print(f"\nMotion Alarm Mode: {'[ON]' if alarm_mode else '[OFF]'}")
+        
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        print("\nShutting down surveillance system...")
+        alarm_mode = False
+        break
+    
+# Cleanup
+cap.release()
+cv2.destroyAllWindows()
+
+patch (1.4) (Conclusion for now. as now the sms can be sent to multiple persons and with a intruder image capture W)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition 
+from ultralytics import YOLO
+from twilio.rest import Client
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+
+ALERT_RECIPIENTS = [
+    'whatsapp:+918349954660',  # definitely not my number maybe karan's hehe.
+]
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+
+model = YOLO('yolo11s.pt')
+pygame.mixer.init()
+
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+# ==========================================
+# DIRECTORY SETUP (TURSTED & INTRUDERS)
+# ==========================================
+current_dir = os.path.dirname(os.path.abspath(__file__))
+
+# 1. Trusted Faces Folder
+trusted_faces_dir = os.path.join(current_dir, "trusted_faces")
+if not os.path.exists(trusted_faces_dir):
+    os.makedirs(trusted_faces_dir)
+    print(f"[!] Created folder: '{trusted_faces_dir}'. Put your images inside it!")
+
+# 2. NEW: Intruders Folder
+intruders_dir = os.path.join(current_dir, "intruders")
+if not os.path.exists(intruders_dir):
+    os.makedirs(intruders_dir)
+    print(f"[!] Created folder: '{intruders_dir}' to save unknown intruder snapshots.")
+
+# ==========================================
+# MULTI-FACE RECOGNITION SETUP (little help from you know who :D)
+# ==========================================
+print("Loading trusted faces from folder...")
+trusted_encodings_list = []
+trusted_names_list = []
+
+for filename in os.listdir(trusted_faces_dir):
+    if filename.endswith((".jpg", ".jpeg", ".png")):
+        path = os.path.join(trusted_faces_dir, filename)
+        name = os.path.splitext(filename)[0].replace("_", " ") 
+        
+        try:
+            img = face_recognition.load_image_file(path)
+            encodings = face_recognition.face_encodings(img)
+            
+            if len(encodings) > 0:
+                trusted_encodings_list.append(encodings[0])
+                trusted_names_list.append(name)
+                print(f"[✓] Loaded trusted face: {name}")
+            else:
+                print(f"[X] Warning: No face detected in {filename}")
+        except Exception as e:
+            print(f"[X] Error loading {filename}: {e}")
+
+print(f"Total trusted people loaded: {len(trusted_names_list)}")
+
+# ==========================================
+# INITIALIZATION & STATE VARIABLES
+# ==========================================
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 
+
+process_this_frame = True
+current_face_locations = []
+current_face_names = []
+current_frame_has_trusted = False
+
+# ==========================================
+# ALARM & NOTIFICATION THREAD
+# ==========================================
+# NEW: Added 'snapshot_frame' as a parameter
+def trigger_alarm(snapshot_frame):
+    global alarm, last_message_time, alarm_counter
+    print("\n[!] ALARM TRIGGERED! UNKNOWN HUMAN DETECTED!")
+    
+    current_time_sec = time.time()
+    
+    # --- NEW: SAVE INTRUDER IMAGE ---
+    try:
+        # Create a filename using the exact current date and time
+        timestamp = time.strftime('%Y%m%d_%H%M%S')
+        image_filename = f"intruder_{timestamp}.jpg"
+        image_path = os.path.join(intruders_dir, image_filename)
+        
+        # Save the image to the hard drive
+        cv2.imwrite(image_path, snapshot_frame)
+        print(f"[*] Intruder snapshot saved to: {image_path}")
+    except Exception as e:
+        print(f"[X] Failed to save intruder image: {e}")
+
+    # --- MULTI-RECIPIENT LOGIC WITH COOLDOWN ---
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+        alert_text = f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.\n\nA snapshot has been saved locally as {image_filename}."
+        
+        for recipient_number in ALERT_RECIPIENTS:
+            try:
+                message = twilio_client.messages.create(
+                    from_=TWILIO_WHATSAPP_SENDER,
+                    body=alert_text,
+                    to=recipient_number
+                )
+                print(f"[✓] WhatsApp Alert Sent to {recipient_number}! (Message ID: {message.sid})")
+            except Exception as e:
+                print(f"[X] Failed to send WhatsApp message to {recipient_number}: {e}")
+                
+        last_message_time = current_time_sec 
+    else:
+        time_left = int(MESSAGE_COOLDOWN - (current_time_sec - last_message_time))
+        print(f"[*] WhatsApp alert blocked by cooldown. {time_left}s remaining.")
+
+    # --- AUDIO ALARM ---
+    try:
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception as e:
+        print(f"[X] Audio playback error: {e}")
+            
+    alarm_counter = 0 
+    alarm = False
+
+# ==========================================
+# MAIN SURVEILLANCE LOOP
+# ==========================================
+print("\nSystem Initialized. Press 't' to turn ON the alarm. Press 'q' to quit.")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  
+                person_detected = True
+                break 
+
+    yolo_frame = result[0].plot()
+
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        if threshold.sum() > 200 and person_detected:
+            if process_this_frame:
+                small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+                rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+                
+                current_face_locations = face_recognition.face_locations(rgb_small_frame)
+                face_encodings = face_recognition.face_encodings(rgb_small_frame, current_face_locations)
+                
+                current_face_names = []
+                current_frame_has_trusted = False
+                
+                for face_encoding in face_encodings:
+                    matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                    detected_name = "Unknown"
+                    
+                    if True in matches:
+                        first_match_index = matches.index(True)
+                        detected_name = trusted_names_list[first_match_index]
+                        current_frame_has_trusted = True 
+                    
+                    current_face_names.append(detected_name)
+
+            process_this_frame = not process_this_frame
+            
+            for (top, right, bottom, left), detected_name in zip(current_face_locations, current_face_names):
+                top *= 4
+                right *= 4
+                bottom *= 4
+                left *= 4
+                
+                face_is_trusted = (detected_name != "Unknown")
+                box_color = (0, 255, 0) if face_is_trusted else (0, 0, 255)
+                
+                cv2.rectangle(yolo_frame, (left, top), (right, bottom), box_color, 2)
+                cv2.rectangle(yolo_frame, (left, bottom - 30), (right, bottom), box_color, cv2.FILLED)
+                cv2.putText(yolo_frame, detected_name, (left + 6, bottom - 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1)
+            
+            if current_frame_has_trusted:
+                alarm_counter = 0 
+                cv2.putText(yolo_frame, "SYSTEM PAUSED - TRUSTED PRESENCE", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                alarm_counter += 1
+                cv2.putText(yolo_frame, "UNKNOWN PERSON DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    # ------------------------------------------
+    # TRIGGER LOGIC
+    # ------------------------------------------
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            
+            # NEW: We pass a copy of the 'yolo_frame' into the thread.
+            # We use .copy() so OpenCV doesn't crash while trying to write it
+            # and display it on the screen at the exact same time.
+            threading.Thread(target=trigger_alarm, args=(yolo_frame.copy(),), daemon=True).start()
+
+    key_pressed = cv2.waitKey(1) & 0xFF
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+        print(f"\nMotion Alarm Mode: {'[ON]' if alarm_mode else '[OFF]'}")
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        print("\nShutting down surveillance system...")
+        alarm_mode = False
+        break
+    
+cap.release()
+cv2.destroyAllWindows()
+
+PATCH (2.0) (final for now)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition 
+import json
+from ultralytics import YOLO
+from twilio.rest import Client
+
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+model = YOLO('yolo11s.pt') 
+pygame.mixer.init()
+
+cap = cv2.VideoCapture(1, cv2.CAP_DSHOW)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+
+trusted_faces_dir = os.path.join(current_dir, "trusted_faces")
+if not os.path.exists(trusted_faces_dir):
+    os.makedirs(trusted_faces_dir)
+
+intruders_dir = os.path.join(current_dir, "intruders")
+if not os.path.exists(intruders_dir):
+    os.makedirs(intruders_dir)
+
+trusted_encodings_list = []
+trusted_names_list = []
+
+for filename in os.listdir(trusted_faces_dir):
+    if filename.endswith((".jpg", ".jpeg", ".png")):
+        path = os.path.join(trusted_faces_dir, filename)
+        name = os.path.splitext(filename)[0].replace("_", " ") 
+        
+        try:
+            img = face_recognition.load_image_file(path)
+            encodings = face_recognition.face_encodings(img)
+            
+            if len(encodings) > 0:
+                trusted_encodings_list.append(encodings[0])
+                trusted_names_list.append(name)
+        except Exception:
+            pass
+
+_, start_frame = cap.read()
+start_frame = imutils.resize(start_frame, width=500)
+start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+alarm = False
+alarm_mode = False
+alarm_counter = 0
+
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 
+
+process_this_frame = True
+current_face_locations = []
+current_face_names = []
+current_frame_has_trusted = False
+
+def trigger_alarm(snapshot_frame):
+    global alarm, last_message_time, alarm_counter
+    
+    current_time_sec = time.time()
+    image_filename = "unknown.jpg" 
+    
+    try:
+        timestamp = time.strftime('%Y%m%d_%H%M%S')
+        image_filename = f"intruder_{timestamp}.jpg"
+        image_path = os.path.join(intruders_dir, image_filename)
+        cv2.imwrite(image_path, snapshot_frame)
+    except Exception:
+        pass
+
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+        alert_text = f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.\n\nA snapshot has been saved locally as {image_filename}."
+        
+        db_path = os.path.join(current_dir, "subscribers.json")
+        try:
+            with open(db_path, "r") as file:
+                alert_recipients = json.load(file)
+        except Exception:
+            alert_recipients = [] 
+
+        for recipient_number in alert_recipients:
+            try:
+                twilio_client.messages.create(
+                    from_=TWILIO_WHATSAPP_SENDER,
+                    body=alert_text,
+                    to=recipient_number
+                )
+            except Exception:
+                pass
+                
+        last_message_time = current_time_sec 
+
+    try:
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+            
+        pygame.mixer.music.stop()
+        
+    except Exception:
+        pass
+            
+    alarm_counter = 0 
+    alarm = False
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    result = model(frame, verbose=False)
+    
+    person_detected = False
+    for r in result:
+        for box in r.boxes:
+            if int(box.cls[0]) == 0:  
+                person_detected = True
+                break 
+
+    yolo_frame = result[0].plot()
+    motion_frame = imutils.resize(frame, width=500)
+    
+    if alarm_mode:
+        frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+
+        difference = cv2.absdiff(frame_bw, start_frame)
+        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+        
+        start_frame = frame_bw 
+
+        if threshold.sum() > 200 and person_detected:
+            if process_this_frame:
+                small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+                rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+                
+                current_face_locations = face_recognition.face_locations(rgb_small_frame)
+                face_encodings = face_recognition.face_encodings(rgb_small_frame, current_face_locations)
+                
+                current_face_names = []
+                current_frame_has_trusted = False
+                
+                for face_encoding in face_encodings:
+                    matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                    detected_name = "Unknown"
+                    
+                    if True in matches:
+                        first_match_index = matches.index(True)
+                        detected_name = trusted_names_list[first_match_index]
+                        current_frame_has_trusted = True 
+                    
+                    current_face_names.append(detected_name)
+
+            process_this_frame = not process_this_frame
+            
+            for (top, right, bottom, left), detected_name in zip(current_face_locations, current_face_names):
+                top *= 4
+                right *= 4
+                bottom *= 4
+                left *= 4
+                
+                face_is_trusted = (detected_name != "Unknown")
+                box_color = (0, 255, 0) if face_is_trusted else (0, 0, 255)
+                
+                cv2.rectangle(yolo_frame, (left, top), (right, bottom), box_color, 2)
+                cv2.rectangle(yolo_frame, (left, bottom - 30), (right, bottom), box_color, cv2.FILLED)
+                cv2.putText(yolo_frame, detected_name, (left + 6, bottom - 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1)
+            
+            if current_frame_has_trusted:
+                alarm_counter = 0 
+                cv2.putText(yolo_frame, "SYSTEM PAUSED - TRUSTED PRESENCE", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            else:
+                alarm_counter += 1
+                cv2.putText(yolo_frame, "UNKNOWN PERSON DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            if alarm_counter > 0:
+                alarm_counter -= 1
+                
+        cv2.imshow("Motion Detection", threshold)
+    else:
+        cv2.imshow("Motion Detection", motion_frame)
+
+    cv2.imshow("YOLO Object Detection", yolo_frame)
+
+    if alarm_counter > 20:
+        if not alarm:
+            alarm = True
+            threading.Thread(target=trigger_alarm, args=(yolo_frame.copy(),), daemon=True).start()
+
+    key_pressed = cv2.waitKey(1) & 0xFF
+    if key_pressed == ord("t"):
+        alarm_mode = not alarm_mode
+        alarm_counter = 0 
+    elif key_pressed == ord("q") or key_pressed == ord("y"):
+        alarm_mode = False
+        break
+    
+cap.release()
+cv2.destroyAllWindows()
+
+
+PATCH (2.1 exp) (in app.py the live feed will also show if wanted)
+
+import cv2
+import time
+import imutils
+import threading
+import os
+import pygame
+import face_recognition 
+import json
+import urllib.parse
+from flask import Flask, request, render_template_string, Response
+from ultralytics import YOLO
+from twilio.rest import Client
+
+TWILIO_SID = 'AC5130955610009d637c82e843c5cded18'
+TWILIO_TOKEN = 'e5c4a85891bccab02691b985a7debf3f'
+TWILIO_WHATSAPP_SENDER = 'whatsapp:+14155238886'
+JOIN_CODE = "join your-phrase-here" 
+WA_DEEP_LINK = f"https://wa.me/{TWILIO_WHATSAPP_SENDER.split(':')[1]}?text={urllib.parse.quote(JOIN_CODE)}"
+
+twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
+model = YOLO('yolo11n.pt') 
+pygame.mixer.init()
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+DB_FILE = os.path.join(current_dir, "subscribers.json")
+trusted_faces_dir = os.path.join(current_dir, "trusted_faces")
+intruders_dir = os.path.join(current_dir, "intruders")
+
+for folder in [trusted_faces_dir, intruders_dir]:
+    if not os.path.exists(folder):
+        os.makedirs(folder)
+
+trusted_encodings_list = []
+trusted_names_list = []
+for filename in os.listdir(trusted_faces_dir):
+    if filename.endswith((".jpg", ".jpeg", ".png")):
+        path = os.path.join(trusted_faces_dir, filename)
+        name = os.path.splitext(filename)[0].replace("_", " ") 
+        try:
+            img = face_recognition.load_image_file(path)
+            encodings = face_recognition.face_encodings(img)
+            if len(encodings) > 0:
+                trusted_encodings_list.append(encodings[0])
+                trusted_names_list.append(name)
+        except Exception:
+            pass
+
+output_frame = None
+lock = threading.Lock()
+
+alarm = False
+alarm_mode = True  
+alarm_counter = 0
+last_message_time = 0.0
+MESSAGE_COOLDOWN = 120 
+
+def trigger_alarm(snapshot_frame):
+    global alarm, last_message_time, alarm_counter
+    current_time_sec = time.time()
+    image_filename = "unknown.jpg" 
+    
+    try:
+        timestamp = time.strftime('%Y%m%d_%H%M%S')
+        image_filename = f"intruder_{timestamp}.jpg"
+        image_path = os.path.join(intruders_dir, image_filename)
+        cv2.imwrite(image_path, snapshot_frame)
+    except Exception:
+        pass
+
+    if current_time_sec - last_message_time >= MESSAGE_COOLDOWN:
+        current_time_str = time.strftime('%I:%M %p on %b %d, %Y')
+        alert_text = f"⚠️ *SECURITY ALERT* ⚠️\nUnknown Intruder detected by your surveillance system at {current_time_str}.\n\nA snapshot has been saved locally as {image_filename}."
+        
+        try:
+            with open(DB_FILE, "r") as file:
+                alert_recipients = json.load(file)
+        except Exception:
+            alert_recipients = [] 
+
+        for recipient_number in alert_recipients:
+            try:
+                twilio_client.messages.create(from_=TWILIO_WHATSAPP_SENDER, body=alert_text, to=recipient_number)
+            except Exception:
+                pass
+                
+        last_message_time = current_time_sec 
+
+    try:
+        audio_path = os.path.join(current_dir, "alarm.wav")
+        pygame.mixer.music.load(audio_path)
+        pygame.mixer.music.play(loops=2)
+        while pygame.mixer.music.get_busy() and alarm_mode:
+            time.sleep(0.1)
+        pygame.mixer.music.stop()
+    except Exception:
+        pass
+            
+    alarm_counter = 0 
+    alarm = False
+
+def run_surveillance():
+    global output_frame, lock, alarm, alarm_mode, alarm_counter
+    
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+    _, start_frame = cap.read()
+    start_frame = imutils.resize(start_frame, width=500)
+    start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
+    start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+
+    process_this_frame = True
+    current_face_locations = []
+    current_face_names = []
+
+    print("[*] Camera warming up and surveillance started...")
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            continue
+
+        result = model(frame, verbose=False)
+        person_detected = False
+        for r in result:
+            for box in r.boxes:
+                if int(box.cls[0]) == 0:  
+                    person_detected = True
+                    break 
+
+        yolo_frame = result[0].plot()
+        motion_frame = imutils.resize(frame, width=500)
+        
+        if alarm_mode:
+            frame_bw = cv2.cvtColor(motion_frame, cv2.COLOR_BGR2GRAY)
+            frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+            difference = cv2.absdiff(frame_bw, start_frame)
+            threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
+            start_frame = frame_bw 
+
+            if threshold.sum() > 200 and person_detected:
+                if process_this_frame:
+                    small_frame = cv2.resize(frame, (0, 0), fx=0.25, fy=0.25)
+                    rgb_small_frame = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+                    current_face_locations = face_recognition.face_locations(rgb_small_frame)
+                    face_encodings = face_recognition.face_encodings(rgb_small_frame, current_face_locations)
+                    
+                    current_face_names = []
+                    current_frame_has_trusted = False
+                    
+                    for face_encoding in face_encodings:
+                        matches = face_recognition.compare_faces(trusted_encodings_list, face_encoding)
+                        detected_name = "Unknown"
+                        if True in matches:
+                            first_match_index = matches.index(True)
+                            detected_name = trusted_names_list[first_match_index]
+                            current_frame_has_trusted = True 
+                        current_face_names.append(detected_name)
+
+                process_this_frame = not process_this_frame
+                
+                for (top, right, bottom, left), detected_name in zip(current_face_locations, current_face_names):
+                    top *= 4; right *= 4; bottom *= 4; left *= 4
+                    face_is_trusted = (detected_name != "Unknown")
+                    box_color = (0, 255, 0) if face_is_trusted else (0, 0, 255)
+                    cv2.rectangle(yolo_frame, (left, top), (right, bottom), box_color, 2)
+                    cv2.rectangle(yolo_frame, (left, bottom - 30), (right, bottom), box_color, cv2.FILLED)
+                    cv2.putText(yolo_frame, detected_name, (left + 6, bottom - 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1)
+                
+                if current_frame_has_trusted:
+                    alarm_counter = 0 
+                    cv2.putText(yolo_frame, "TRUSTED PRESENCE", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                else:
+                    alarm_counter += 1
+                    cv2.putText(yolo_frame, "UNKNOWN DETECTED", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            else:
+                if alarm_counter > 0:
+                    alarm_counter -= 1
+
+        if alarm_counter > 20:
+            if not alarm:
+                alarm = True
+                threading.Thread(target=trigger_alarm, args=(yolo_frame.copy(),), daemon=True).start()
+
+        with lock:
+            output_frame = yolo_frame.copy()
+
+app = Flask(__name__)
+
+HTML_PAGE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Surveillance | Live Feed</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-gradient: linear-gradient(135deg, #0f2027, #203a43, #2c5364);
+            --card-bg: rgba(20, 25, 30, 0.6);
+            --card-border: rgba(255, 255, 255, 0.1);
+            --primary: #25D366; 
+            --primary-hover: #1ebd55;
+            --text-main: #ffffff;
+            --text-muted: #a0aec0;
+        }
+        body { font-family: 'Inter', sans-serif; background: var(--bg-gradient); color: var(--text-main); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px;}
+        .container { width: 100%; max-width: 600px; background: var(--card-bg); padding: 30px; border-radius: 16px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); backdrop-filter: blur(12px); border: 1px solid var(--card-border); text-align: center; }
+        .video-container { width: 100%; border-radius: 8px; overflow: hidden; margin-bottom: 20px; border: 2px solid var(--card-border); background: #000; }
+        img.live-feed { width: 100%; height: auto; display: block; }
+        h2 { margin: 0 0 10px 0; font-weight: 600; }
+        p { color: var(--text-muted); font-size: 14px; margin-bottom: 20px; }
+        input[type="text"] { width: 100%; padding: 14px 16px; margin-bottom: 15px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--card-border); border-radius: 8px; font-size: 16px; color: white; box-sizing: border-box; }
+        input[type="text"]:focus { outline: none; border-color: var(--primary); }
+        input[type="submit"], .btn { width: 100%; background-color: var(--primary); color: white; border: none; padding: 14px 20px; font-size: 16px; border-radius: 8px; cursor: pointer; font-weight: 600; text-decoration: none; display: inline-block; box-sizing: border-box; transition: all 0.3s ease; margin-bottom: 10px; }
+        input[type="submit"]:hover, .btn:hover { background-color: var(--primary-hover); transform: translateY(-2px); }
+        .btn-secondary { background-color: transparent; border: 1px solid var(--card-border); }
+        .btn-secondary:hover { background-color: rgba(255,255,255,0.1); transform: none; }
+        .text-success { color: var(--primary); font-weight: 600; }
+        .text-warning { color: #ffaa00; font-weight: 600; }
+        .live-badge { position: absolute; top: 40px; left: 40px; background: red; color: white; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: bold; animation: pulse 2s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="position: relative;">
+            <div class="video-container">
+                <img src="/video_feed" class="live-feed" alt="Live Camera Feed Loading...">
+            </div>
+            <div class="live-badge">● LIVE</div>
+        </div>
+
+        {% if state == 'form' %}
+            <h2>Security Dashboard</h2>
+            <p>Connect your WhatsApp to receive alerts for this camera.</p>
+            <form action="/subscribe" method="POST">
+                <input type="text" name="phone_number" placeholder="Enter number (e.g., +918349954660)" required>
+                <input type="submit" value="Step 1: Register Device">
+            </form>
+
+        {% elif state == 'success' %}
+            <h2>Final Step</h2>
+            <p>Number <span class="text-success">{{ number }}</span> registered. Tap below to finalize the connection.</p>
+            <a href="{{ wa_link }}" class="btn" target="_blank">Step 2: Activate in WhatsApp</a>
+            <br><br><a href="/" class="btn btn-secondary">Return to Dashboard</a>
+
+        {% elif state == 'exists' %}
+            <h2>Already Active</h2>
+            <p>The number <span class="text-warning">{{ number }}</span> is already receiving alerts.</p>
+            <a href="/" class="btn btn-secondary">Return to Dashboard</a>
+        {% endif %}
+    </div>
+</body>
+</html>
+"""
+
+def generate_video_stream():
+    global output_frame, lock
+    while True:
+        with lock:
+            if output_frame is None:
+                continue
+            (flag, encodedImage) = cv2.imencode(".jpg", output_frame)
+            if not flag:
+                continue
+        
+        yield(b'--frame\r\n' b'Content-Type: image/jpeg\r\n\r\n' + bytearray(encodedImage) + b'\r\n')
+        time.sleep(0.05)
+
+@app.route("/")
+def home():
+    return render_template_string(HTML_PAGE, state='form')
+
+@app.route("/video_feed")
+def video_feed():
+    return Response(generate_video_stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+@app.route("/subscribe", methods=["POST"])
+def subscribe():
+    new_number = request.form.get("phone_number").strip()
+    if not new_number.startswith("+"): new_number = "+" + new_number
+    if not new_number.startswith("whatsapp:"): new_number = "whatsapp:" + new_number
+
+    try:
+        with open(DB_FILE, "r") as file: subscribers = json.load(file)
+    except (FileNotFoundError, json.JSONDecodeError):
+        subscribers = []
+
+    if new_number in subscribers:
+        return render_template_string(HTML_PAGE, state='exists', number=new_number)
+
+    subscribers.append(new_number)
+    with open(DB_FILE, "w") as file: json.dump(subscribers, file, indent=4)
+
+    return render_template_string(HTML_PAGE, state='success', number=new_number, wa_link=WA_DEEP_LINK)
+
+if __name__ == "__main__":
+    t = threading.Thread(target=run_surveillance)
+    t.daemon = True
+    t.start()
+
+    print("[*] Starting Web Dashboard on http://127.0.0.1:5000")
+    app.run(debug=True, port=5000, use_reloader=False)
